@@ -1,0 +1,29 @@
+{
+  "name": "edupercept-admin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EduPercept admin website (normal browser; DPoP key in IndexedDB, refresh token in an HttpOnly cookie).",
+  "scripts": {
+    "dev": "node scripts/next.mjs dev",
+    "build": "next build",
+    "start": "node scripts/next.mjs start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/lexend": "^5.3.1",
+    "@reduxjs/toolkit": "^2.16.0",
+    "lucide-react": "^1.89.0",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-redux": "^9.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.3"
+  }
+}

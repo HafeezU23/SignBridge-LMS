@@ -1,0 +1,71 @@
+{
+  "name": "edupercept-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EduPercept API: modular monolith for the admin, student and teacher portals and the desktop app",
+  "type": "module",
+  "main": "dist/server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "nodemon",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --passWithNoTests --runInBand",
+    "keys:jwt": "tsx scripts/generateJwtKeys.ts",
+    "arch:imports": "depcruise src --config .dependency-cruiser.cjs"
+  },
+  "dependencies": {
+    "@asteasolutions/zod-to-openapi": "^9.1.0",
+    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/s3-request-presigner": "^3.1188.0",
+    "argon2": "^0.45.2",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "ffmpeg-static": "^5.3.0",
+    "helmet": "^9.0.0",
+    "hpp": "^0.2.3",
+    "jose": "^6.3.1",
+    "mammoth": "^1.13.1",
+    "mongo-sanitize": "^1.1.0",
+    "mongoose": "^9.13.3",
+    "nodemailer": "^10.6.6",
+    "pino": "^10.4.0",
+    "sanitize-html": "^2.18.2",
+    "swagger-ui-express": "^5.0.1",
+    "unpdf": "^3.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/hpp": "^0.2.7",
+    "@types/jest": "^30.0.0",
+    "@types/mongo-sanitize": "^1.0.3",
+    "@types/node": "^22",
+    "@types/nodemailer": "^8.0.2",
+    "@types/sanitize-html": "^2.16.2",
+    "@types/supertest": "^7.2.1",
+    "@types/swagger-ui-express": "^4.1.8",
+    "dependency-cruiser": "^18.9.1",
+    "htmlparser2-cjs": "npm:htmlparser2@^10.1.0",
+    "jest": "^30.5.2",
+    "nodemon": "^3.1.14",
+    "pino-pretty": "^13.2.0",
+    "supertest": "^7.3.2",
+    "ts-jest": "^29.4.15",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  },
+  "overrides": {
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.12"
+  }
+}

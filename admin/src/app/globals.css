@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+/* Same colours as the desktop app (HunarHubApp owner design 2026-11-10); text meets WCAG AA. */
+@theme {
+  --font-sans: "Lexend", ui-sans-serif, system-ui, sans-serif;
+
+  --color-brand: #0a46a8;
+  --color-brand-hover: #083a8c;
+  --color-brand-soft: #eaf1fc;
+  --color-ink: #111827;
+  --color-muted: #4b5563;
+  --color-subtle: #6b7280;
+  --color-line: #d6dae3;
+  --color-line-soft: #e8eaf0;
+  --color-panel: #f6f7fb;
+  --color-ok: #16a34a;
+  --color-danger: #b42318;
+  --color-danger-soft: #fef3f2;
+  --color-info-soft: #eff6ff;
+}
+
+html body {
+  background: var(--color-panel);
+  color: var(--color-ink);
+}
+
+/* A clear focus ring for keyboard users on every control. */
+:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Email editor: show headings, lists and links as the email will. */
+.email-body h1 { font-size: 1.5rem; font-weight: 700; margin: 0.6em 0; }
+.email-body h2 { font-size: 1.25rem; font-weight: 600; margin: 0.6em 0; }
+.email-body h3 { font-size: 1.1rem; font-weight: 600; margin: 0.6em 0; }
+.email-body p { margin: 0 0 0.75em; }
+.email-body ul { list-style: disc; padding-left: 1.5em; margin: 0 0 0.75em; }
+.email-body ol { list-style: decimal; padding-left: 1.5em; margin: 0 0 0.75em; }
+.email-body a { color: var(--color-brand); text-decoration: underline; }
+.email-body blockquote { border-left: 3px solid var(--color-line); padding-left: 1em; color: var(--color-muted); }

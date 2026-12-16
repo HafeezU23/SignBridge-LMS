@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+/*
+ * Colours and sizes from the owner's sign-up design (2026-11-10): deep blue brand, light grey
+ * form side, white inputs with a thin border, 6px corners. Text colours meet WCAG AA contrast.
+ */
+@theme {
+  --font-sans: "Lexend", ui-sans-serif, system-ui, sans-serif;
+
+  --color-brand: #0a46a8;
+  --color-brand-hover: #083a8c;
+  --color-brand-soft: #eaf1fc;
+  --color-ink: #111827;
+  --color-muted: #4b5563;
+  --color-subtle: #6b7280;
+  --color-line: #d6dae3;
+  --color-line-soft: #e8eaf0;
+  --color-panel: #f6f7fb;
+  --color-ok: #16a34a;
+  --color-danger: #b42318;
+  --color-danger-soft: #fef3f2;
+  --color-info-soft: #eff6ff;
+  --color-cream: #f8e7c4;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: #ffffff;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  /* A clear focus ring for keyboard users on every control. */
+  :focus-visible {
+    outline: 3px solid #f59e0b;
+    outline-offset: 2px;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* Respect "reduce motion" in Windows settings: no slide animations. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-in {
+  animation: fade-in 0.35s ease-out both;
+}
+
+/*
+ * Settings > Accessibility (lib/preferences.tsx). High contrast: near-black text, darker grey
+ * text and borders, a deeper blue; works with every Tailwind colour utility because they all
+ * read these variables.
+ */
+html.high-contrast {
+  --color-brand: #00317d;
+  --color-brand-hover: #00245c;
+  --color-ink: #000000;
+  --color-muted: #1f2937;
+  --color-subtle: #374151;
+  --color-line: #4b5563;
+  --color-line-soft: #6b7280;
+  --color-panel: #eef0f4;
+  --color-danger: #8f1a12;
+  --color-ok: #0f6b32;
+}
+html.high-contrast :focus-visible {
+  outline: 4px solid #b45309;
+  outline-offset: 2px;
+}
+/* Less motion: the same as Windows' "reduce motion", but chosen in the app. */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* A thin, visible scroll bar for lists that scroll inside a fixed height (course lessons). */
+.lesson-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.lesson-scroll::-webkit-scrollbar-track {
+  background: var(--color-line-soft);
+  border-radius: 999px;
+}
+.lesson-scroll::-webkit-scrollbar-thumb {
+  background: #9fb4d9;
+  border-radius: 999px;
+}
+.lesson-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-brand);
+}
+
+/*
+ * Printing / "Download PDF": only the element marked .print-area is printed, filling one
+ * landscape A4 page (the certificate). Everything else on screen is hidden.
+ */
+@page {
+  size: A4 landscape;
+  margin: 0;
+}
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: fixed;
+    inset: 0;
+  }
+  /* On screen the certificate is scaled to fit; on paper it is exactly one A4 page. */
+  .print-area .cert-scale {
+    transform: none !important;
+  }
+}
+
+/* Watermark ticker on encrypted lessons (components/course/WatermarkTicker.tsx). */
+.watermark-text {
+  animation: watermark-scroll 15s linear infinite;
+}
+@keyframes watermark-scroll {
+  from {
+    transform: translateX(100vw);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .watermark-text {
+    animation: none;
+    padding-left: 1rem;
+  }
+}
+html.reduce-motion .watermark-text {
+  animation: none;
+  padding-left: 1rem;
+}
