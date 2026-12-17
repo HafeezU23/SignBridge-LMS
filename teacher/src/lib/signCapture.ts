@@ -1,5 +1,5 @@
 /**
- * Local webcam landmark capture and `holistic-147-v1` normalisation matching
+ * Local webcam and pre-recorded video landmark capture and `holistic-147-v1` normalisation matching
  * GestureTrainer/backend/landmarks.py and backend `signTrack.ts`.
  * Raw video never leaves the browser: only the normalised 147-float skeleton leaves.
  */
@@ -12,6 +12,17 @@ const HAND_DIM = 63;
 const RIGHT_START = 63;
 const POSE_START = 126;
 const MIN_SHOULDER_DISTANCE = 1e-4;
+export const MAX_UPLOAD_VIDEO_BYTES = 50 * 1024 * 1024;
+export const MAX_UPLOAD_DURATION_SEC = 10;
+
+let lastDetectorTimestampMs = 0;
+
+/** MediaPipe VIDEO mode requires strictly increasing timestamps across the detector's lifetime. */
+function nextDetectorTimestamp(requestedMs: number): number {
+  const safe = Math.max(lastDetectorTimestampMs + 1, Math.round(requestedMs));
+  lastDetectorTimestampMs = safe;
+  return safe;
+}
 
 export interface ShoulderNorm {
   origin: [number, number, number];
@@ -88,8 +99,9 @@ export function extractNormalizedFrame(
   timestampMs: number,
   prevNorm: ShoulderNorm | null
 ): FrameExtraction {
-  const poseRes = poseDetector.detectForVideo(video, timestampMs);
-  const handRes = handDetector.detectForVideo(video, timestampMs);
+  const safeTimestamp = nextDetectorTimestamp(timestampMs);
+  const poseRes = poseDetector.detectForVideo(video, safeTimestamp);
+  const handRes = handDetector.detectForVideo(video, safeTimestamp);
 
   const poseRaw = poseRes.landmarks?.[0];
   let norm = prevNorm;
@@ -250,4 +262,137 @@ export function encodeTrack(frames: Float32Array[], scale = TRACK_SCALE): string
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+export interface VideoExtractionResult {
+  frames: Float32Array[];
+  fps: number;
+  aspect: number;
+  duration: number;
+  trimmedToMax: boolean;
+}
+
+export interface VideoExtractionOptions {
+  targetFps?: number;
+  maxDurationSec?: number;
+  maxFrames?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: number, previewFrame: Float32Array | null, aspect: number) => void;
+}
+
+function waitForEvent(target: EventTarget, event: string, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const onSuccess = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error("Could not decode this video file. Try an MP4 (H.264) or WebM clip."));
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const cleanup = () => {
+      target.removeEventListener(event, onSuccess);
+      target.removeEventListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    target.addEventListener(event, onSuccess, { once: true });
+    target.addEventListener("error", onError, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Extracts normalised `holistic-147-v1` skeleton frames from a local pre-recorded video file.
+ * Runs completely in-browser via MediaPipe; the video object URL is revoked as soon as extraction finishes.
+ */
+export async function extractFramesFromVideoFile(
+  file: File,
+  options: VideoExtractionOptions = {}
+): Promise<VideoExtractionResult> {
+  const {
+    targetFps = 20,
+    maxDurationSec = MAX_UPLOAD_DURATION_SEC,
+    maxFrames = 240,
+    signal,
+    onProgress,
+  } = options;
+
+  if (!file.type.startsWith("video/") && !/\.(mp4|webm|mov|m4v|ogg)$/i.test(file.name)) {
+    throw new Error("Please select a video file (MP4, WebM, or MOV).");
+  }
+  if (file.size > MAX_UPLOAD_VIDEO_BYTES) {
+    throw new Error("Video clip is too large. Keep sign clips under 50 MB.");
+  }
+
+  const detectors = await loadLandmarkers();
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.crossOrigin = "anonymous";
+
+  try {
+    const metadataReady = waitForEvent(video, "loadeddata", signal);
+    video.src = url;
+    video.load();
+    await metadataReady;
+
+    const rawDuration = video.duration;
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0.15) {
+      throw new Error("Could not read the video length. Please use a standard MP4 or WebM clip (at least 0.5 seconds).");
+    }
+
+    const usableDuration = Math.min(rawDuration, maxDurationSec);
+    const trimmedToMax = rawDuration > maxDurationSec;
+    const totalSteps = Math.min(maxFrames, Math.max(12, Math.round(usableDuration * targetFps)));
+    const effectiveFps = Math.max(8, Math.min(30, Math.round(totalSteps / usableDuration)));
+    const rawAspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 1.333;
+    const aspect = Number(Math.max(0.4, Math.min(3, rawAspect)).toFixed(3));
+    const stepMs = 1000 / effectiveFps;
+    const maxSeek = Math.max(0, usableDuration - 0.02);
+
+    const frames: Float32Array[] = [];
+    let prevNorm: ShoulderNorm | null = null;
+    let baseTs = Math.max(performance.now(), lastDetectorTimestampMs + stepMs);
+
+    for (let i = 0; i < totalSteps; i++) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+      const targetTime = totalSteps === 1 ? 0 : (i / (totalSteps - 1)) * maxSeek;
+      if (Math.abs(video.currentTime - targetTime) > 0.002) {
+        const seeked = waitForEvent(video, "seeked", signal);
+        video.currentTime = targetTime;
+        await seeked;
+      }
+
+      baseTs += stepMs;
+      const extracted = extractNormalizedFrame(detectors.pose, detectors.hand, video, baseTs, prevNorm);
+      prevNorm = extracted.norm;
+      if (extracted.frame) {
+        frames.push(extracted.frame);
+      }
+
+      onProgress?.((i + 1) / totalSteps, extracted.frame, aspect);
+      // Yield so React can paint the progress bar and live skeleton preview.
+      await new Promise((r) => window.setTimeout(r, 0));
+    }
+
+    return { frames, fps: effectiveFps, aspect, duration: rawDuration, trimmedToMax };
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+  }
 }
