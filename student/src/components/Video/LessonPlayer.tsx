@@ -120,7 +120,9 @@ export default function LessonPlayer({
       watched = 0;
     };
     const timer = window.setInterval(() => !el.paused && send(), 15_000);
-    const onPause = () => send();
+    const onPause = () => {
+      if (!el.ended) send();
+    };
     const onEnded = () => send(true);
     const onSeek = () => (last = el.currentTime);
     el.addEventListener("timeupdate", tick);

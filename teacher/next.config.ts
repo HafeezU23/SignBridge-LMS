@@ -12,7 +12,7 @@ const csp = [
   "media-src 'self' blob: epmedia:",
   "font-src 'self' data:",
   // epmedia: = lesson video playlist / key / parts, answered by the desktop app's main process
-  `connect-src 'self' epmedia:${dev ? " ws://localhost:*" : ""}`,
+  `connect-src 'self' blob: epmedia:${dev ? " ws://localhost:*" : ""}`,
   "worker-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",

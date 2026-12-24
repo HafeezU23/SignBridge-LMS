@@ -4,16 +4,14 @@
  * Signed-in frame: sidebar + top bar + page. Waits for the first account check; a normal browser
  * gets `DesktopOnly`, an account of the other role gets a short message.
  */
-import { LogOut, MessageCircle, Mic } from "lucide-react";
+import { LogOut } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import AssistantPanel, { type AssistantMode } from "@/components/Assistant/AssistantPanel";
+import { usePathname } from "next/navigation";
+import { useState, type ReactNode } from "react";
 import { Alert, Button, Logo } from "@/components/common/ui";
 import { NAV, PORTAL_LABEL, SITE_NAME } from "@/config/site";
 import { useAppSelector } from "@/redux/hook";
 import { authService } from "@/services/authService";
-import type { AssistantAction, AssistantPage, AssistantPlace } from "@/types/teacher";
 import { DesktopOnly } from "./DesktopOnly";
 import NotificationBell from "./NotificationBell";
 import SurveyGate from "../Surveys/SurveyGate";
@@ -48,66 +46,6 @@ function SignOutButton({ compact = false }: { compact?: boolean }) {
 export default function AppShell({ children }: { children: ReactNode }) {
   const { user, status, error } = useAppSelector((s) => s.user);
   const pathname = usePathname();
-  const router = useRouter();
-  const [assistantOpen, setAssistantOpen] = useState(false);
-  const [assistantMode, setAssistantMode] = useState<AssistantMode>("chat");
-  const [talkRequest, setTalkRequest] = useState(0);
-
-  const openAssistant = useCallback((mode: AssistantMode) => {
-    setAssistantMode(mode);
-    setAssistantOpen(true);
-    if (mode === "voice") setTalkRequest((n) => n + 1);
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.code === "Space") {
-        e.preventDefault();
-        openAssistant("voice");
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openAssistant]);
-
-  const getPlace = useCallback((): AssistantPlace => {
-    if (pathname.startsWith("/courses/")) return { page: "manage-courses", courseId: pathname.split("/")[2] };
-    if (pathname.startsWith("/lessons/")) return { page: "manage-courses", lectureId: pathname.split("/")[2] };
-    if (pathname.startsWith("/courses")) return { page: "manage-courses" };
-    if (pathname.startsWith("/students")) return { page: "students" };
-    if (pathname.startsWith("/calendar")) return { page: "calendar" };
-    if (pathname.startsWith("/help")) return { page: "help" };
-    if (pathname.startsWith("/settings")) return { page: "settings" };
-    return { page: "dashboard" };
-  }, [pathname]);
-
-  const getContext = useCallback(() => ({ courses: [], documents: [] }), []);
-
-  const onAction = useCallback(
-    (action: AssistantAction) => {
-      if (action.type === "go") {
-        const routes: Record<AssistantPage, string> = {
-          dashboard: "/",
-          "manage-courses": "/courses",
-          "my-courses": "/courses",
-          students: "/students",
-          calendar: "/calendar",
-          help: "/help",
-          settings: "/settings",
-          report: "/",
-          certificates: "/",
-        };
-        router.push(routes[action.page] ?? "/");
-      } else if (action.type === "open_course") {
-        router.push(`/courses/${action.courseId}`);
-      } else if (action.type === "play_lecture") {
-        router.push(`/lessons/${action.lectureId}`);
-      } else if (action.type === "media") {
-        window.dispatchEvent(new CustomEvent("edupercept:media", { detail: { command: action.command } }));
-      }
-    },
-    [router]
-  );
 
   if (status === "loading") {
     return (
@@ -160,27 +98,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </aside>
       <div className="flex min-w-0 flex-col">
         <header className="sticky top-0 z-10 flex h-[72px] items-center justify-end gap-3 border-b border-line-soft bg-white px-8">
-          <button
-            type="button"
-            onClick={() => openAssistant("voice")}
-            aria-label="Talk to the assistant (Ctrl+Space)"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium ${
-              assistantOpen && assistantMode === "voice" ? "border-brand bg-brand-soft text-brand" : "border-line text-ink hover:bg-panel"
-            }`}
-          >
-            <Mic className="h-4 w-4" aria-hidden="true" /> Voice
-          </button>
-          <button
-            type="button"
-            onClick={() => (assistantOpen && assistantMode === "chat" ? setAssistantOpen(false) : openAssistant("chat"))}
-            aria-label="Open assistant chat"
-            aria-expanded={assistantOpen}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium ${
-              assistantOpen && assistantMode === "chat" ? "border-brand bg-brand-soft text-brand" : "border-line text-ink hover:bg-panel"
-            }`}
-          >
-            <MessageCircle className="h-4 w-4" aria-hidden="true" /> Assistant
-          </button>
           <NotificationBell />
           <div className="flex items-center gap-3">
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-soft text-sm font-semibold text-brand" aria-hidden="true">
@@ -196,19 +113,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <main className="flex-1 p-8">
           <SurveyGate>{children}</SurveyGate>
         </main>
-        {assistantOpen && (
-          <AssistantPanel
-            userName={user.name}
-            mode={assistantMode}
-            talkRequest={talkRequest}
-            getPlace={getPlace}
-            getContext={getContext}
-            onAction={onAction}
-            onSignOut={() => void authService.signOut()}
-            onModeChange={(m) => openAssistant(m)}
-            onClose={() => setAssistantOpen(false)}
-          />
-        )}
       </div>
     </div>
   );

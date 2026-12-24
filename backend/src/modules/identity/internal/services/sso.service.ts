@@ -1,4 +1,5 @@
 import type { Types } from "mongoose";
+import { config } from "../../../../shared/config/index.js";
 import { badRequest, forbidden, tooManyRequests, unauthorized } from "../../../../shared/errors/index.js";
 import { hashToken, maskEmail, randomToken } from "../../../../shared/utils/index.js";
 import { APP_ROLES, AUTH_RULES, type AppRole } from "../constants/identity.js";
@@ -69,6 +70,7 @@ export const makeSsoService = () => {
 
     const device = await deviceRepository.findForUser(user._id);
     const trustedDevice = Boolean(device && device.jkt === jkt && user.emailVerifiedAt);
+    const skipDeviceOtp = config.env === "development";
     const ticket = randomToken(32);
     const row = await signInTicketRepository.create({
       userId: user._id,
@@ -80,9 +82,12 @@ export const makeSsoService = () => {
       expiresAt: minutes(AUTH_RULES.pendingTicketMinutes),
     });
 
-    if (!trustedDevice) {
+    if (!trustedDevice && !skipDeviceOtp) {
       await sendCode(user, "login");
       return { next: "device_code", ticket, sentTo: maskEmail(user.email) };
+    }
+    if (skipDeviceOtp && !user.emailVerifiedAt) {
+      await userRepository.markEmailVerified(user._id);
     }
     return nextStep(row, Boolean(user.mustChangePassword), ticket);
   };

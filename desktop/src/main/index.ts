@@ -117,8 +117,8 @@ function openPortal(user: SessionUser): void {
   });
   portalWindow = win;
   if (user.role === "teacher") void lessonUploads.signedIn(user.id);
-  // Screenshots, screen recording and screen sharing see a black window (Windows / macOS)
-  win.setContentProtection(true);
+  // Screenshots, screen recording and screen sharing see a black window in production (off in development)
+  win.setContentProtection(app.isPackaged && process.env.NODE_ENV !== "development");
   lockDown(win.webContents, () => portalOrigin);
 
   let retry: NodeJS.Timeout | null = null;

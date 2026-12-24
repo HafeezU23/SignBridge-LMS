@@ -12,7 +12,7 @@ const make = (max: number, code: string, message: string, failuresOnly = false):
     keyGenerator: getRateLimitKey,
     standardHeaders: "draft-8",
     legacyHeaders: false,
-    skip: () => config.isTest && process.env.RATE_LIMIT_IN_TESTS !== "1",
+    skip: () => (config.isTest && process.env.RATE_LIMIT_IN_TESTS !== "1") || config.env === "development",
     handler: (req: Request, res: Response) => {
       logger.warn({ ip: req.ip, url: req.originalUrl, code }, "rate limit reached");
       res.status(429).json({ status: "fail", message, details: { code } });

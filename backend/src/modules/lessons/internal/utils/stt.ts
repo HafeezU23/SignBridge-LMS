@@ -43,12 +43,15 @@ const mimeFor = (filename: string): string => {
 
 export const toGroqResult = (data: GroqVerbose): SttResult => {
   const words = (data.words ?? []).map((w) => ({ w: w.word.trim(), start: w.start, end: w.end }));
-  const segments: CaptionSegment[] = (data.segments ?? []).map((s) => ({
-    start: s.start,
-    end: s.end,
-    text: s.text.trim(),
-    words: words.filter((w) => w.start >= s.start - 0.05 && w.start < s.end),
-  }));
+  const segments: CaptionSegment[] = (data.segments ?? []).map((s) => {
+    const segWords = words.filter((w) => w.start >= s.start - 0.05 && w.start <= s.end + 0.05);
+    return {
+      start: segWords[0]?.start ?? s.start,
+      end: segWords.at(-1)?.end ?? s.end,
+      text: s.text.trim(),
+      words: segWords,
+    };
+  });
   if (segments.length === 0 && data.text?.trim()) {
     segments.push({ start: 0, end: data.duration ?? 0, text: data.text.trim(), words });
   }

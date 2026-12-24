@@ -21,6 +21,9 @@ export default defineConfig({
   renderer: {
     root: resolve(__dirname, "src/renderer"),
     resolve: { alias: { "@": resolve(__dirname, "src/renderer/src") } },
+    optimizeDeps: {
+      include: ["react", "react-dom", "react-dom/client", "react/jsx-dev-runtime"],
+    },
     plugins: [react(), tailwindcss()],
     build: { rollupOptions: { input: resolve(__dirname, "src/renderer/index.html") } },
   },

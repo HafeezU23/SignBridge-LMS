@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+/**
+ * 3D VRM anime signer driven by 147-float PSL landmark tracks at 60fps.
+ * Used in lesson sign preview and teacher SignRecorderDialog (live + review).
+ * Falls back cleanly to a 2D skeleton canvas if WebGL or the VRM model is unavailable.
+ */
+import { useEffect, useRef, useState } from "react";
+import { SignAvatar, type SolvedPose, type SolveState } from "@/lib/signAvatar";
 import { BONES, point, type DecodedSigns } from "@/lib/signs";
 
 const HAND: Record<string, string> = { leftHand: "#4f9cf9", rightHand: "#ff8a3d" };
@@ -24,7 +30,7 @@ const REST = (() => {
   return frame;
 })();
 
-export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; currentTime: number }) {
+function FallbackSkeleton({ signs, currentTime }: { signs: DecodedSigns; currentTime: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const reduce = useRef(typeof window !== "undefined" ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : false);
 
@@ -98,4 +104,151 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
   }, [signs, currentTime]);
 
   return <canvas ref={canvas} className="h-full w-full" aria-hidden="true" />;
+}
+
+export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; currentTime: number }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const avatarRef = useRef<SignAvatar | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "fallback">("loading");
+  const reduce = useRef(typeof window !== "undefined" ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : false);
+
+  const signsRef = useRef(signs);
+  signsRef.current = signs;
+
+  const clockRef = useRef({
+    propTime: currentTime,
+    displayTime: currentTime,
+    lastUpdateAt: typeof performance !== "undefined" ? performance.now() : 0,
+    playing: false,
+  });
+
+  useEffect(() => {
+    const now = performance.now();
+    const prev = clockRef.current;
+    const diff = currentTime - prev.propTime;
+    const dtWall = (now - prev.lastUpdateAt) / 1000;
+    const isAdvancing = diff > 0.001 && diff < 1.2 && dtWall > 0 && dtWall < 1.5;
+
+    prev.propTime = currentTime;
+    prev.lastUpdateAt = now;
+    prev.playing = isAdvancing;
+
+    if (!isAdvancing || Math.abs(currentTime - prev.displayTime) > 0.4) {
+      prev.displayTime = currentTime;
+    }
+    avatarRef.current?.wake(60);
+  }, [currentTime]);
+
+  // Wake avatar when live capture frames update (even if currentTime stays constant).
+  useEffect(() => {
+    avatarRef.current?.wake(60);
+  }, [signs]);
+
+  const solvedCacheRef = useRef(new WeakMap<Float32Array[], SolvedPose[]>());
+  const liveStateRef = useRef<SolveState>({});
+  const lastLiveFrameRef = useRef<Float32Array | null>(null);
+  const lastLivePoseRef = useRef<SolvedPose | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    let avatar: SignAvatar | null = null;
+    let observer: ResizeObserver | null = null;
+
+    try {
+      avatar = new SignAvatar(canvas, "#0f1b33");
+      avatarRef.current = avatar;
+    } catch {
+      setStatus("fallback");
+      return;
+    }
+
+    avatar.onTick = (delta) => {
+      if (!avatar || !avatar.ready) return;
+      const s = signsRef.current;
+      const clk = clockRef.current;
+
+      if (clk.playing) {
+        const sinceProp = (performance.now() - clk.lastUpdateAt) / 1000;
+        if (sinceProp < 0.45) {
+          clk.displayTime = Math.min(clk.propTime + 0.4, clk.displayTime + delta);
+        } else {
+          clk.playing = false;
+        }
+      }
+
+      const t = clk.displayTime;
+      const item = s.items.find((i) => t >= i.start && t < i.end);
+      const track = item?.signId ? s.tracks.get(item.signId) : undefined;
+
+      if (!item || !track || !track.frames.length) {
+        const relaxSmooth = 1 - Math.exp(-10 * delta);
+        avatar.showBlendedPose(avatar.restQuats, null, 0, relaxSmooth);
+        return;
+      }
+
+      if (s.library === "live" && track.frames.length === 1) {
+        const frame = track.frames[0]!;
+        if (frame !== lastLiveFrameRef.current) {
+          lastLiveFrameRef.current = frame;
+          lastLivePoseRef.current = avatar.solveFrame(frame, track.aspect || 1, liveStateRef.current);
+        }
+        if (lastLivePoseRef.current) {
+          const liveSmooth = 1 - Math.exp(-20 * delta);
+          avatar.showBlendedPose(lastLivePoseRef.current, null, 0, liveSmooth);
+        }
+        return;
+      }
+
+      let solved = solvedCacheRef.current.get(track.frames);
+      if (!solved) {
+        solved = avatar.solveSequence(track.frames, track.aspect || 1);
+        solvedCacheRef.current.set(track.frames, solved);
+      }
+      if (!solved.length) return;
+
+      const progress = reduce.current ? 0.5 : Math.min(1, Math.max(0, (t - item.start) / Math.max(0.05, item.end - item.start)));
+      const pos = progress * (solved.length - 1);
+      const low = Math.floor(pos);
+      const high = Math.min(low + 1, solved.length - 1);
+      const frac = pos - low;
+      const smooth = reduce.current ? 1 : 1 - Math.exp(-14 * delta);
+      avatar.showBlendedPose(solved[low]!, solved[high]!, frac, smooth);
+    };
+
+    observer = new ResizeObserver(() => avatar?.resize());
+    observer.observe(canvas);
+
+    void avatar
+      .load("/avatar/avatar.vrm")
+      .then(() => {
+        if (!cancelled) setStatus("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("fallback");
+      });
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      avatarRef.current = null;
+      avatar?.dispose();
+    };
+  }, []);
+
+  if (status === "fallback") {
+    return <FallbackSkeleton signs={signs} currentTime={currentTime} />;
+  }
+
+  return (
+    <div className="relative h-full w-full">
+      <canvas ref={canvasRef} className="block h-full w-full" aria-hidden="true" />
+      {status === "loading" && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0f1b33]/80 text-xs text-slate-300">
+          Loading 3D avatar…
+        </div>
+      )}
+    </div>
+  );
 }

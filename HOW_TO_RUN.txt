@@ -1,0 +1,43 @@
+============================================================
+               HOW TO RUN EDUPERCEPT (3 STEPS)
+============================================================
+
+1. Make sure Node.js (version 22 or newer) is installed.
+   If not, download it from: https://nodejs.org
+
+2. Unzip this folder anywhere on your computer (e.g. Desktop or D:\).
+
+3. Double-click:   START_EDUPERCEPT.bat
+
+   - On the very first run, it will automatically install the
+     required packages (takes 2-4 minutes once).
+   - After that, 5 windows will open and the EduPercept Desktop App
+     will launch automatically.
+
+HOW TO USE:
+- Student & Teacher: Sign in inside the EduPercept Desktop App window
+                     using email and password (no OTP needed on a new
+                     device in development mode).
+- Admin Panel:       Open http://localhost:3001 in Chrome/Edge.
+
+NOTE:
+- Keep the terminal windows open while testing.
+- Screenshots and rate limits are relaxed in development mode for
+  easy testing.
+- To stop the app, just close those terminal windows.
+============================================================
+
+here are demo accounts:
+
+admin: 
+email: developers.stmp@gmail.com
+pass: HUKPak2023@
+
+Student credentials:
+email: hafeezullahkhan2004@gmail.com
+password: HUKPak2023@
+
+
+Teacher credentials: 
+email: su92-bscsm-f23-104@superior.edu.pk 
+password: HUKPak2023@

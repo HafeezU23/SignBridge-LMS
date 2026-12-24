@@ -388,18 +388,16 @@ export const makeCoursesService = (deps: CoursesDeps) => {
     } else {
       progress.push({ lectureId: oid(lessonId), positionSec: input.positionSec, completed: Boolean(input.completed), completedAt: input.completed ? now : null, updatedAt: now });
     }
-    enrolment.set("progress", progress);
-    enrolment.markModified("progress");
+    const update: Record<string, unknown> = { progress };
     if (input.watchedSec) {
       const day = now.toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
       const studyLog = ((enrolment.get("studyLog") ?? []) as { day: string; seconds: number }[]).map((d) => ({ ...d }));
       const today = studyLog.find((d) => d.day === day);
       if (today) today.seconds = (today.seconds ?? 0) + Math.round(input.watchedSec);
       else studyLog.push({ day, seconds: Math.round(input.watchedSec) });
-      enrolment.set("studyLog", studyLog.slice(-70)); // about two months
-      enrolment.markModified("studyLog");
+      update.studyLog = studyLog.slice(-70); // about two months
     }
-    await enrolment.save();
+    await EnrollmentModel.updateOne({ _id: enrolment._id }, { $set: update });
     if (finishing) log(studentId, "lecture.complete", lessonId);
     return { completed: Boolean(entry?.completed ?? input.completed) };
   };
