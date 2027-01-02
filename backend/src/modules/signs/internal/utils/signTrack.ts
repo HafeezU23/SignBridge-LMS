@@ -109,6 +109,13 @@ export function trimAndResample(frames: number[][], count = 32): number[][] | nu
   return out;
 }
 
+/** Frame rate that keeps a recording's real length after `trimAndResample` changed its frame count. */
+export function resampledFps(frames: number[][], count: number, fps: number): number {
+  const visible = frames.map(anyHand);
+  const kept = visible.lastIndexOf(true) - visible.indexOf(true) + 1;
+  return Math.round(((count * fps) / Math.max(1, kept)) * 100) / 100;
+}
+
 /** Validates normalised shoulder space and hand visibility; returns reason or null. */
 export function trackProblem(frames: number[][], minHandShare = 0.3): string | null {
   if (!frames.length) return "The recording is empty.";

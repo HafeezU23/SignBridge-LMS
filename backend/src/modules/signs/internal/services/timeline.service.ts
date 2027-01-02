@@ -10,22 +10,23 @@
 import mongoose from "mongoose";
 import { CONTRIBUTION_PACK, teacherPack } from "../constants/signs.js";
 import { SignModel, SignTimelineModel, type ITimelineItem } from "../models/sign.model.js";
+import { naturalSeconds, paceSlots } from "../utils/pacing.js";
 import { normaliseSignWord } from "../utils/signTrack.js";
 import type { SignsDeps } from "./ports.js";
 
-type VocabEntry = { signId: string; provider: string };
+type VocabEntry = { signId: string; provider: string; natural: number };
 
 export async function signVocabulary(activePackId: string | null, teacherId?: string | null): Promise<Map<string, VocabEntry>> {
   const vocab = new Map<string, VocabEntry>();
   const tPack = teacherId ? teacherPack(teacherId) : null;
   const packVersions = [...(activePackId ? [activePackId] : []), CONTRIBUTION_PACK, ...(tPack ? [tPack] : [])];
-  const rows = await SignModel.find({ packVersion: { $in: packVersions } }).select("word packVersion").lean();
+  const rows = await SignModel.find({ packVersion: { $in: packVersions } }).select("word packVersion frames fps").lean();
   if (activePackId) {
-    for (const row of rows) if (row.packVersion === activePackId) vocab.set(row.word, { signId: String(row._id), provider: "library" });
+    for (const row of rows) if (row.packVersion === activePackId) vocab.set(row.word, { signId: String(row._id), provider: "library", natural: naturalSeconds(row.frames, row.fps) });
   }
-  for (const row of rows) if (row.packVersion === CONTRIBUTION_PACK) vocab.set(row.word, { signId: String(row._id), provider: "contributed" });
+  for (const row of rows) if (row.packVersion === CONTRIBUTION_PACK) vocab.set(row.word, { signId: String(row._id), provider: "contributed", natural: naturalSeconds(row.frames, row.fps) });
   if (tPack) {
-    for (const row of rows) if (row.packVersion === tPack) vocab.set(row.word, { signId: String(row._id), provider: "teacher" });
+    for (const row of rows) if (row.packVersion === tPack) vocab.set(row.word, { signId: String(row._id), provider: "teacher", natural: naturalSeconds(row.frames, row.fps) });
   }
   return vocab;
 }
@@ -38,104 +39,63 @@ export async function lessonsWithWord(word: string): Promise<string[]> {
   return ids.map((id) => String(id));
 }
 
-const MIN_SIGN_SEC = 0.85;
-const MAX_SIGN_SEC = 3.0;
-const MIN_DYNAMIC_LETTER_SEC = 0.22;
-const MAX_DYNAMIC_LETTER_SEC = 0.7;
-const BREATH_GAP_SEC = 0.06;
-const LAST_WORD_TAIL_SEC = 2.0;
-const MAX_PACE_DRIFT_SEC = 0.65;
+const MIN_LETTER_SEC = 0.2;
+const COMFORTABLE_LETTER_SEC = 0.4;
+/** A spelled word may run this far past its own time, into the next pause. */
+const SPELL_BORROW_SEC = 0.5;
+const MIN_TEXT_SEC = 0.3;
+const MAX_TEXT_SEC = 0.8;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** English grammar helper words omitted in PSL when no dedicated sign exists in the library. */
+/** English grammar helper words: left out when the library has no sign for them, or when there is no time to sign them. */
 const FILLER_WORDS = new Set([
   "a", "an", "the", "is", "am", "are", "was", "were", "be", "been", "being",
   "to", "of", "in", "on", "at", "by", "for", "as", "or", "so", "than", "that",
   "this", "these", "those", "it", "its", "it's", "into", "from", "with",
 ]);
 
-/**
- * Dynamically fingerspells a word across its full available window (including any pause gap
- * before the next word). Returns null if the available window is too short to spell legibly.
- */
-function spellDynamic(word: string, start: number, availableEnd: number, vocab: Map<string, VocabEntry>): ITimelineItem[] | null {
-  const letters = word.replace(/['\s-]/g, "");
-  if (!letters || !/^[a-z]+$/.test(letters)) return null;
-  const signs = [...letters].map((c) => vocab.get(`letter ${c}`));
-  if (signs.some((s) => !s)) return null;
-
-  const available = Math.max(0, availableEnd - start);
-  if (available / letters.length < MIN_DYNAMIC_LETTER_SEC) return null;
-
-  // Utilize the full pause gap, capped at MAX_DYNAMIC_LETTER_SEC per letter so long silences don't stall.
-  const duration = Math.min(available, letters.length * MAX_DYNAMIC_LETTER_SEC);
-  const step = duration / letters.length;
-  return signs.map((s, i) => ({
-    word,
-    start: round2(start + i * step),
-    end: round2(start + (i + 1) * step),
-    signId: s!.signId,
-    provider: "fingerspell",
-  }));
-}
-
 type WordSlot =
-  | { kind: "sign"; word: string; start: number; end: number; signId: string; provider: string }
+  | { kind: "sign"; word: string; start: number; end: number; signId: string; provider: string; natural: number }
   | { kind: "unmatched"; word: string; start: number; end: number };
 
-/**
- * Expands word slots into timeline items using the actual dynamic gap between consecutive words:
- * every sign or fingerspelled word stretches across the silence/pause before the next word.
- */
-function buildDynamicTimeline(slots: WordSlot[], vocab: Map<string, VocabEntry>): ITimelineItem[] {
-  const items: ITimelineItem[] = [];
-  let cursor = 0;
+/** Letter signs for a word, or null when a letter is missing or `window` seconds are too short to read them. */
+function spell(word: string, window: number, vocab: Map<string, VocabEntry>): string[] | null {
+  const letters = word.replace(/['\s-]/g, "");
+  if (!letters || !/^[a-z]+$/.test(letters) || window / letters.length < MIN_LETTER_SEC) return null;
+  const signs = [...letters].map((c) => vocab.get(`letter ${c}`)?.signId);
+  return signs.every((id): id is string => Boolean(id)) ? signs : null;
+}
 
-  for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i]!;
-    const next = slots[i + 1];
-
-    // Keep start aligned with the spoken word without overlapping the previous sign.
-    let start = slot.start;
-    if (start < cursor) {
-      const shifted = Math.min(cursor, slot.start + MAX_PACE_DRIFT_SEC);
-      if (shifted < cursor - 0.01 && items.length > 0) {
-        items.at(-1)!.end = round2(shifted);
-      }
-      start = shifted;
-    }
-
-    // Dynamic window extends through the full pause gap up to the next word's start (minus a tiny breath).
-    const rawAvailableEnd = next ? Math.max(slot.end, next.start - BREATH_GAP_SEC) : slot.end + LAST_WORD_TAIL_SEC;
-
+/** Turns word slots into timeline items, paced by `paceSlots`. */
+export function buildDynamicTimeline(slots: WordSlot[], vocab: Map<string, VocabEntry>): ITimelineItem[] {
+  const plan = slots.map((slot, i) => {
     if (slot.kind === "sign") {
-      let end = Math.min(rawAvailableEnd, start + MAX_SIGN_SEC);
-      // If the next word follows immediately with no gap, allow a tiny drift to keep the sign readable.
-      if (end - start < MIN_SIGN_SEC) {
-        const minTarget = start + MIN_SIGN_SEC;
-        if (!next || minTarget - next.start <= MAX_PACE_DRIFT_SEC) {
-          end = minTarget;
-        }
-      }
-      end = round2(Math.max(end, start + 0.1));
-      items.push({ word: slot.word, start: round2(start), end, signId: slot.signId, provider: slot.provider });
-      cursor = end;
-    } else {
-      // Unmatched word: fingerspell dynamically across the full gap if every letter fits comfortably.
-      const spelled = spellDynamic(slot.word, start, rawAvailableEnd, vocab);
-      if (spelled && spelled.length > 0) {
-        items.push(...spelled);
-        cursor = spelled.at(-1)!.end;
-      } else {
-        const end = round2(Math.min(rawAvailableEnd, Math.max(slot.end, start + 0.5)));
-        items.push({ word: slot.word, start: round2(start), end, signId: null, provider: null });
-        cursor = end;
-      }
+      return { start: slot.start, natural: slot.natural, optional: FILLER_WORDS.has(slot.word), letters: null };
     }
-  }
+    const next = slots[i + 1];
+    const window = next ? next.start - slot.start : Infinity;
+    const letters = spell(slot.word, window, vocab);
+    const natural = letters
+      ? Math.min(window + SPELL_BORROW_SEC, letters.length * COMFORTABLE_LETTER_SEC)
+      : Math.min(MAX_TEXT_SEC, Math.max(MIN_TEXT_SEC, slot.end - slot.start));
+    return { start: slot.start, natural, letters };
+  });
 
-  return items;
+  return paceSlots(plan).flatMap(({ index, start, end }): ITimelineItem[] => {
+    const slot = slots[index]!;
+    if (slot.kind === "sign") return [{ word: slot.word, start, end, signId: slot.signId, provider: slot.provider }];
+    const letters = plan[index]!.letters;
+    if (!letters) return [{ word: slot.word, start, end, signId: null, provider: null }];
+    const step = (end - start) / letters.length;
+    return letters.map((signId, i) => ({
+      word: slot.word,
+      start: round2(start + i * step),
+      end: round2(start + (i + 1) * step),
+      signId,
+      provider: "fingerspell",
+    }));
+  });
 }
 
 /** Matches exact word/phrase first, then common English singular/base forms (e.g. computers -> computer). */
@@ -181,7 +141,7 @@ export const makeTimelineService = (deps: SignsDeps) => {
         if (phrase.startsWith("letter ")) continue;
         const entry = lookupVocab(phrase, vocab);
         if (!entry) continue;
-        slots.push({ kind: "sign", word: phrase, start: clean[i]!.start, end: clean[i + size - 1]!.end, signId: entry.signId, provider: entry.provider });
+        slots.push({ kind: "sign", word: phrase, start: clean[i]!.start, end: clean[i + size - 1]!.end, signId: entry.signId, provider: entry.provider, natural: entry.natural });
         i += size;
         matched = true;
         break;

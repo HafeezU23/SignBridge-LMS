@@ -12,6 +12,9 @@ import { BONES, point, type DecodedSigns } from "@/lib/signs";
 const HAND: Record<string, string> = { leftHand: "#4f9cf9", rightHand: "#ff8a3d" };
 const BODY = "#c7d2e3";
 
+const MAX_GLIDE_SEC = 0.25;
+const HOLD_BETWEEN_SIGNS_SEC = 0.4;
+
 const REST = (() => {
   const frame = new Float32Array(147);
   const pose: [number, number][] = [
@@ -120,6 +123,7 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
     displayTime: currentTime,
     lastUpdateAt: typeof performance !== "undefined" ? performance.now() : 0,
     playing: false,
+    rate: 1,
   });
 
   useEffect(() => {
@@ -129,13 +133,17 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
     const dtWall = (now - prev.lastUpdateAt) / 1000;
     const isAdvancing = diff > 0.001 && diff < 1.2 && dtWall > 0 && dtWall < 1.5;
 
+    // The video may play at 0.5x-2x: follow its measured speed, or the signer falls behind and then jumps.
+    if (isAdvancing && dtWall > 0.1) {
+      const measured = Math.min(2.2, Math.max(0.4, diff / dtWall));
+      prev.rate = prev.playing ? prev.rate + (measured - prev.rate) * 0.5 : measured;
+    }
     prev.propTime = currentTime;
     prev.lastUpdateAt = now;
     prev.playing = isAdvancing;
 
-    if (!isAdvancing || Math.abs(currentTime - prev.displayTime) > 0.4) {
-      prev.displayTime = currentTime;
-    }
+    // Seek, loop or pause: go there at once. Small differences are evened out in onTick.
+    if (!isAdvancing || Math.abs(currentTime - prev.displayTime) > 0.6) prev.displayTime = currentTime;
     avatarRef.current?.wake(60);
   }, [currentTime]);
 
@@ -145,6 +153,9 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
   }, [signs]);
 
   const solvedCacheRef = useRef(new WeakMap<Float32Array[], SolvedPose[]>());
+  const lastItemRef = useRef<DecodedSigns["items"][number] | null>(null);
+  const glideFromRef = useRef<SolvedPose | null>(null);
+  const glidedRef = useRef(0);
   const liveStateRef = useRef<SolveState>({});
   const lastLiveFrameRef = useRef<Float32Array | null>(null);
   const lastLivePoseRef = useRef<SolvedPose | null>(null);
@@ -172,7 +183,9 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
       if (clk.playing) {
         const sinceProp = (performance.now() - clk.lastUpdateAt) / 1000;
         if (sinceProp < 0.45) {
-          clk.displayTime = Math.min(clk.propTime + 0.4, clk.displayTime + delta);
+          const expected = clk.propTime + sinceProp * clk.rate;
+          const correction = (expected - clk.displayTime) * (1 - Math.exp(-4 * delta));
+          clk.displayTime += Math.max(0, delta * clk.rate + correction);
         } else {
           clk.playing = false;
         }
@@ -183,6 +196,10 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
       const track = item?.signId ? s.tracks.get(item.signId) : undefined;
 
       if (!item || !track || !track.frames.length) {
+        lastItemRef.current = null;
+        // A short gap between two signs: hold the hands still instead of dropping and lifting them again.
+        if (!item && s.items.some((i) => i.signId && i.start > t && i.start - t < HOLD_BETWEEN_SIGNS_SEC)) return;
+        // Ease smoothly back to the relaxed rest pose.
         const relaxSmooth = 1 - Math.exp(-10 * delta);
         avatar.showBlendedPose(avatar.restQuats, null, 0, relaxSmooth);
         return;
@@ -213,8 +230,18 @@ export function SignFigure({ signs, currentTime }: { signs: DecodedSigns; curren
       const low = Math.floor(pos);
       const high = Math.min(low + 1, solved.length - 1);
       const frac = pos - low;
-      const smooth = reduce.current ? 1 : 1 - Math.exp(-14 * delta);
-      avatar.showBlendedPose(solved[low]!, solved[high]!, frac, smooth);
+      // A new sign: glide from the previous hand shape into it instead of jumping.
+      if (lastItemRef.current !== item) {
+        lastItemRef.current = item;
+        glideFromRef.current = avatar.shownPose();
+        glidedRef.current = 0;
+      }
+      // Counted in real time, so pressing play or seeking into a sign glides as well.
+      glidedRef.current += delta * clk.rate;
+      const glide = Math.min(MAX_GLIDE_SEC, (item.end - item.start) * 0.25);
+      const into = reduce.current ? 1 : Math.min(1, glidedRef.current / Math.max(0.01, glide));
+      const smooth = reduce.current ? 1 : 1 - Math.exp(-20 * delta);
+      avatar.showBlendedPose(solved[low]!, solved[high]!, frac, smooth, glideFromRef.current, into * into * (3 - 2 * into));
     };
 
     observer = new ResizeObserver(() => avatar?.resize());

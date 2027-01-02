@@ -11,7 +11,7 @@ import mongoose from "mongoose";
 import { badRequest, conflict, forbidden, getStorage, logger, notFound, queue } from "../../../../shared/index.js";
 import { CONTRIBUTION_PACK, FEATURE_LAYOUT, JOB_BUILD_TIMELINE, JOB_IMPORT_SIGN_PACK, MAX_PACK_BYTES, RESAMPLE_FRAMES, TRACK_SCALE, teacherPack } from "../constants/signs.js";
 import { SignContributionModel, SignModel, SignPackModel, SignTimelineModel, type ISign, type ISignContribution, type ISignPack } from "../models/sign.model.js";
-import { decodeTrack, encodeTrack, normaliseSignWord, signPackManifestV2Schema, signPackSignV2Schema, trackProblem, trimAndResample } from "../utils/signTrack.js";
+import { decodeTrack, encodeTrack, normaliseSignWord, signPackManifestV2Schema, resampledFps, signPackSignV2Schema, trackProblem, trimAndResample } from "../utils/signTrack.js";
 import type { ExportQuery, RecordingsQuery, SignContributionInput, SignReviewInput } from "../validator/signs.validator.js";
 import type { SignsDeps, SignsViewer } from "./ports.js";
 import { lessonsWithWord, type TimelineService } from "./timeline.service.js";
@@ -345,7 +345,7 @@ export const makeSignsService = (deps: SignsDeps, timelines: TimelineService) =>
           packVersion: teacherPack(teacherId),
           featureLayout: FEATURE_LAYOUT,
           frames: trimmed.length,
-          fps: input.fps,
+          fps: resampledFps(frames, trimmed.length, input.fps),
           aspect,
           data: Buffer.from(trimmedB64, "base64"),
           placeholder: false,
@@ -367,7 +367,7 @@ export const makeSignsService = (deps: SignsDeps, timelines: TimelineService) =>
       aspect,
       lectureId: input.lectureId ?? null,
       createdAt: contrib.createdAt.toISOString(),
-      preview: { frames: trimmed.length, fps: input.fps, aspect, scale: TRACK_SCALE, data: trimmedB64 },
+      preview: { frames: trimmed.length, fps: resampledFps(frames, trimmed.length, input.fps), aspect, scale: TRACK_SCALE, data: trimmedB64 },
     };
   };
 
@@ -553,7 +553,7 @@ export const makeSignsService = (deps: SignsDeps, timelines: TimelineService) =>
             packVersion: CONTRIBUTION_PACK,
             featureLayout: FEATURE_LAYOUT,
             frames: trimmed.length,
-            fps: contrib.fps,
+            fps: resampledFps(frames, trimmed.length, contrib.fps),
             aspect: contrib.aspect ?? 1.333,
             data: Buffer.from(encodeTrack(trimmed, TRACK_SCALE), "base64"),
             placeholder: false,

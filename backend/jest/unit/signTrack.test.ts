@@ -1,5 +1,5 @@
 import { FRAME_SIZE } from "../../src/modules/signs/internal/constants/signs.js";
-import { decodeTrack, encodeTrack, normaliseSignWord, trackProblem, trimAndResample } from "../../src/modules/signs/internal/utils/signTrack.js";
+import { decodeTrack, encodeTrack, normaliseSignWord, resampledFps, trackProblem, trimAndResample } from "../../src/modules/signs/internal/utils/signTrack.js";
 
 function validFrame(handX = 0.2): number[] {
   const f = new Array<number>(FRAME_SIZE).fill(0);
@@ -40,5 +40,11 @@ describe("signTrack utils", () => {
     expect(resampled).toHaveLength(4);
     expect(resampled![0]![0]).toBeCloseTo(0.1, 3);
     expect(resampled![3]![0]).toBeCloseTo(0.9, 3);
+  });
+
+  it("keeps a recording's real length when its frame count changes", () => {
+    const empty = new Array<number>(FRAME_SIZE).fill(0);
+    const frames = [empty, ...Array.from({ length: 60 }, () => validFrame()), empty];
+    expect(32 / resampledFps(frames, 32, 30)).toBeCloseTo(2, 1);
   });
 });

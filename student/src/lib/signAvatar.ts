@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils, type VRMHumanBoneName } from "@pixiv/three-vrm";
+import { BodyFront, prepareAvatar, RegionLines } from "./signClarity";
 
 const POSE_START = 126;
 const SHOULDER = { left: 1, right: 2 } as const;
@@ -29,6 +30,16 @@ const RELAX_FRAMES = 6;
 const RELAXED_CURL: Record<FingerBone, number> = { Proximal: 0.35, Intermediate: 0.45, Distal: 0.3, Metacarpal: 0.1 };
 const ARM_DOWN = 1.25;
 
+/** Gap kept between the hand's joints and the body surface, in metres. */
+const BODY_GAP = 0.022;
+/** Joints of the two hands closer than this would pass through each other. */
+const FINGER_GAP = 0.02;
+const MAX_HAND_SPLIT = 0.05;
+/** Hands nearer than this (in shoulder widths) are placed relative to each other as in the recording. */
+const NEAR_HANDS = 0.9;
+/** Largest change of that correction per frame, so losing sight of a hand does not make it jump. */
+const MAX_SHIFT_STEP = 0.015;
+
 const SIDES: readonly Side[] = ["left", "right"];
 const handBones = (side: Side): VRMHumanBoneName[] => [
   `${side}Hand` as VRMHumanBoneName,
@@ -46,6 +57,24 @@ export interface SolveState {
   left?: number;
   right?: number;
   last?: SolvedPose;
+  /** Current correction of the distance between the two hands. */
+  shift?: THREE.Vector3;
+}
+
+/** How far each hand is moved towards the viewer, in metres. */
+type Push = Record<Side, number>;
+
+/** Spreads the forward moves over the neighbouring frames, so a hand comes forward early and smoothly. */
+function smoothPushes(pushes: Push[]): Push[] {
+  const ease = (values: number[]) => {
+    const near = (i: number) => values[Math.min(values.length - 1, Math.max(0, i))]!;
+    const widened = values.map((_, i) => Math.max(...[-3, -2, -1, 0, 1, 2, 3].map((d) => near(i + d))));
+    const at = (i: number) => widened[Math.min(widened.length - 1, Math.max(0, i))]!;
+    return widened.map((_, i) => [-3, -2, -1, 0, 1, 2, 3].reduce((sum, d) => sum + at(i + d) * (4 - Math.abs(d)), 0) / 16);
+  };
+  const left = ease(pushes.map((p) => p.left));
+  const right = ease(pushes.map((p) => p.right));
+  return pushes.map((_, i) => ({ left: left[i]!, right: right[i]! }));
 }
 
 function basis(main: THREE.Vector3, second: THREE.Vector3): THREE.Quaternion {
@@ -66,6 +95,8 @@ export class SignAvatar {
   private restBasis: Record<string, THREE.Quaternion> = {};
   restQuats: SolvedPose = {};
   private currentQuats: SolvedPose = {};
+  private bodyFront = new BodyFront();
+  private lines: RegionLines | null = null;
   private awakeFrames = 0;
   private disposed = false;
   onTick: ((delta: number) => void) | null = null;
@@ -106,6 +137,9 @@ export class SignAvatar {
     }
     this.measureRestPose();
     this.applyPoseImmediate(this.restQuats);
+    vrm.humanoid.update();
+    this.bodyFront = prepareAvatar(vrm);
+    this.lines = new RegionLines();
     this.frameCamera();
     this.resize();
     this.wake(90);
@@ -181,8 +215,8 @@ export class SignAvatar {
       this.vrm!.humanoid.getNormalizedBoneNode("spine")!;
     const head = this.bone("head").getWorldPosition(new THREE.Vector3());
     const middle = chest.getWorldPosition(new THREE.Vector3()).lerp(head, 0.35);
-    this.camera.position.set(0, middle.y, middle.y * 1.48);
-    this.camera.lookAt(0, middle.y - 0.04, 0);
+    this.camera.position.set(0, middle.y, middle.y * 1.28);
+    this.camera.lookAt(0, middle.y - 0.05, 0);
   }
 
   resize(): void {
@@ -192,6 +226,7 @@ export class SignAvatar {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.lines?.resize(this.renderer);
     this.wake(10);
   }
 
@@ -207,6 +242,7 @@ export class SignAvatar {
     this.awakeFrames -= 1;
     this.vrm.update(delta);
     this.renderer.render(this.scene, this.camera);
+    this.lines?.render(this.renderer, this.scene, this.camera);
   }
 
   private point(frame: Float32Array, index: number, aspect: number, depth = 1): THREE.Vector3 {
@@ -262,11 +298,113 @@ export class SignAvatar {
     return true;
   }
 
-  /** Converts one 147-float frame into bone quaternions, then restores the live displayed pose. */
-  solveFrame(frame: Float32Array, aspect: number, state: SolveState = {}): SolvedPose {
+  private at(name: string): THREE.Vector3 {
+    return this.bone(name as VRMHumanBoneName).getWorldPosition(new THREE.Vector3());
+  }
+
+  /** World positions of the hand's joints and fingertips. */
+  private handPoints(side: Side): THREE.Vector3[] {
+    const points = [this.at(`${side}Hand`)];
+    for (const [finger, f] of Object.entries(FINGERS)) {
+      for (const b of f.bones) points.push(this.at(`${side}${finger}${b}`));
+      const last = this.bone(`${side}${finger}Distal` as VRMHumanBoneName);
+      points.push(last.localToWorld(this.restDir[`${side}${finger}Distal`]!.clone().multiplyScalar(0.02)));
+    }
+    return points;
+  }
+
+  /** Moves the wrist by `offset` with the two arm bones; the hand keeps its direction. */
+  private moveWrist(side: Side, offset: THREE.Vector3): void {
+    if (offset.lengthSq() < 1e-8) return;
+    const upperName = `${side}UpperArm` as VRMHumanBoneName;
+    const lowerName = `${side}LowerArm` as VRMHumanBoneName;
+    const handName = `${side}Hand` as VRMHumanBoneName;
+    const shoulder = this.at(upperName);
+    const elbow = this.at(lowerName);
+    const wrist = this.at(handName);
+    const handWorld = this.bone(handName).getWorldQuaternion(new THREE.Quaternion());
+    const upper = elbow.distanceTo(shoulder);
+    const fore = wrist.distanceTo(elbow);
+
+    const reach = wrist.clone().add(offset).sub(shoulder);
+    const distance = Math.min((upper + fore) * 0.999, Math.max(Math.abs(upper - fore) * 1.05, reach.length()));
+    const direction = reach.normalize();
+    const pole = elbow.clone().sub(shoulder);
+    pole.addScaledVector(direction, -pole.dot(direction));
+    if (pole.lengthSq() < 1e-8) pole.set(0, -1, 0).addScaledVector(direction, direction.y);
+    pole.normalize();
+    const along = (upper * upper + distance * distance - fore * fore) / (2 * distance);
+    const out = Math.sqrt(Math.max(0, upper * upper - along * along));
+    const newElbow = shoulder.clone().addScaledVector(direction, along).addScaledVector(pole, out);
+    const newWrist = shoulder.clone().addScaledVector(direction, distance);
+
+    const turn = (name: VRMHumanBoneName, from: THREE.Vector3, to: THREE.Vector3) => {
+      const world = this.bone(name).getWorldQuaternion(new THREE.Quaternion());
+      this.setWorld(name, new THREE.Quaternion().setFromUnitVectors(from.normalize(), to.normalize()).multiply(world));
+    };
+    turn(upperName, elbow.clone().sub(shoulder), newElbow.clone().sub(shoulder));
+    turn(lowerName, this.at(handName).sub(this.at(lowerName)), newWrist.sub(newElbow));
+    this.setWorld(handName, handWorld);
+  }
+
+  /** The avatar's arms are not the signer's: how far each wrist must move to put close hands at the recorded distance. */
+  private handDistanceError(frame: Float32Array, aspect: number): THREE.Vector3 {
+    const recorded = (side: Side, k: number) => this.point(frame, HAND_START[side] + k * 3, aspect);
+    const gap = recorded("left", 0).sub(recorded("right", 0)).setZ(0);
+    const weight = Math.min(1, Math.max(0, (NEAR_HANDS - gap.length()) / (NEAR_HANDS * 0.4)));
+    if (weight <= 0) return new THREE.Vector3();
+    const size = (recorded("left", 9).distanceTo(recorded("left", 0)) + recorded("right", 9).distanceTo(recorded("right", 0))) / 2;
+    if (size < 1e-3) return new THREE.Vector3();
+    const scale = this.at("leftMiddleProximal").distanceTo(this.at("leftHand")) / size;
+    const error = gap.multiplyScalar(scale).sub(this.at("leftHand").sub(this.at("rightHand")).setZ(0));
+    return error.multiplyScalar(weight / 2).clampLength(0, 0.12);
+  }
+
+  /** Brings a hand that sank into the chest, clothes, hair or face back in front of it. */
+  private keepOutsideBody(side: Side): number {
+    let push = 0;
+    const check = (p: THREE.Vector3, share: number) => {
+      const surface = this.bodyFront.at(p.x, p.y);
+      if (surface !== null) push = Math.max(push, (surface + BODY_GAP - p.z) / share);
+    };
+    for (const p of this.handPoints(side)) check(p, 1);
+    // The forearm turns around the elbow, so a point half way moves half as far as the wrist.
+    const elbow = this.at(`${side}LowerArm`);
+    const wrist = this.at(`${side}Hand`);
+    for (const share of [0.5, 0.75]) check(elbow.clone().lerp(wrist, share), share);
+    push = Math.min(0.35, push);
+    this.moveWrist(side, new THREE.Vector3(0, 0, push));
+    return push;
+  }
+
+  /** Two hands that pass through each other: the front one moves forward until no fingers are hidden inside. */
+  private separateHands(): { side: Side; push: number } {
+    const left = this.handPoints("left");
+    const right = this.handPoints("right");
+    const depth = (points: THREE.Vector3[]) => points.reduce((sum, p) => sum + p.z, 0) / points.length;
+    const [front, back, side] = depth(left) > depth(right) ? [left, right, "left" as const] : [right, left, "right" as const];
+    let push = 0;
+    for (const a of front) {
+      for (const b of back) {
+        const flat = Math.hypot(a.x - b.x, a.y - b.y);
+        if (flat < FINGER_GAP) push = Math.max(push, Math.sqrt(FINGER_GAP ** 2 - flat ** 2) - (a.z - b.z));
+      }
+    }
+    push = Math.min(MAX_HAND_SPLIT, push);
+    this.moveWrist(side, new THREE.Vector3(0, 0, push));
+    return { side, push };
+  }
+
+  /**
+   * Converts one 147-float frame into bone quaternions, then restores the live displayed pose.
+   * `planned` uses these forward moves instead of working them out; `found` receives the worked out ones.
+   */
+  solveFrame(frame: Float32Array, aspect: number, state: SolveState = {}, planned?: Push, found?: Push): SolvedPose {
     const vrm = this.vrm!;
     vrm.humanoid.resetNormalizedPose();
     const hasPose = frame[POSE_START + 3] !== 0 || frame[POSE_START + 4] !== 0;
+    const placed: Side[] = [];
+    let hands = 0;
     for (const side of SIDES) {
       const armOk = hasPose && this.solveArm(side, frame, aspect);
       if (!armOk) {
@@ -274,10 +412,13 @@ export class SignAvatar {
           this.bone(name).quaternion.copy(state.last?.[name] || this.restQuats[name]!);
         }
       }
+      // Also when tracking lost the hand for a moment: the arm still moves, and must stay outside the body.
+      if (armOk) placed.push(side);
       const handOk = this.solveHand(side, frame, aspect);
       const names = handBones(side);
       if (handOk) {
         state[side] = 0;
+        if (armOk) hands += 1;
       } else {
         state[side] = (state[side] || 0) + 1;
         const amount = Math.min(1, Math.max(0, (state[side]! - HOLD_FRAMES) / RELAX_FRAMES));
@@ -285,6 +426,22 @@ export class SignAvatar {
           const held = state.last?.[name] || this.restQuats[name]!;
           this.bone(name).quaternion.copy(held).slerp(this.restQuats[name]!, amount);
         }
+      }
+    }
+    const wanted = hands === 2 ? this.handDistanceError(frame, aspect) : new THREE.Vector3();
+    state.shift = state.shift ? state.shift.clone().add(wanted.sub(state.shift).clampLength(0, MAX_SHIFT_STEP)) : wanted;
+    if (placed.length === 2) {
+      this.moveWrist("left", state.shift);
+      this.moveWrist("right", state.shift.clone().negate());
+    }
+    if (planned) {
+      for (const side of placed) this.moveWrist(side, new THREE.Vector3(0, 0, planned[side]));
+    } else {
+      const push: Push = found ?? { left: 0, right: 0 };
+      for (const side of placed) push[side] = this.keepOutsideBody(side);
+      if (placed.length === 2) {
+        const split = this.separateHands();
+        push[split.side] += split.push;
       }
     }
     const quats: SolvedPose = {};
@@ -301,8 +458,20 @@ export class SignAvatar {
   }
 
   solveSequence(frames: Float32Array[], aspect: number): SolvedPose[] {
+    const first: SolveState = {};
+    const pushes = frames.map((frame) => {
+      const found: Push = { left: 0, right: 0 };
+      this.solveFrame(frame, aspect || 1, first, undefined, found);
+      return found;
+    });
+    const smooth = smoothPushes(pushes);
     const state: SolveState = {};
-    return frames.map((frame) => this.solveFrame(frame, aspect || 1, state));
+    return frames.map((frame, i) => this.solveFrame(frame, aspect || 1, state, smooth[i]!));
+  }
+
+  /** Copy of the pose on screen now. */
+  shownPose(): SolvedPose {
+    return Object.fromEntries(Object.entries(this.currentQuats).map(([name, q]) => [name, q.clone()]));
   }
 
   private applyPoseImmediate(pose: SolvedPose): void {
@@ -316,14 +485,16 @@ export class SignAvatar {
   /**
    * Smoothly blends the avatar toward the interpolated pose between `a` and `b` (`frac` in 0..1).
    * `smoothFactor` in (0..1] controls damping: 1 = immediate, smaller = smoother transitions.
+   * `from` + `into` (0..1) glide out of an earlier pose at the start of a sign.
    */
-  showBlendedPose(a: SolvedPose, b: SolvedPose | null, frac: number, smoothFactor = 1): void {
+  showBlendedPose(a: SolvedPose, b: SolvedPose | null, frac: number, smoothFactor = 1, from: SolvedPose | null = null, into = 1): void {
     if (!this.vrm || this.disposed) return;
     const tmp = new THREE.Quaternion();
     let moved = false;
     for (const name of DRIVEN) {
       tmp.copy(a[name] ?? this.restQuats[name]!);
       if (b && frac > 0) tmp.slerp(b[name] ?? this.restQuats[name]!, frac);
+      if (from?.[name] && into < 1) tmp.slerpQuaternions(from[name]!, tmp.clone(), into);
 
       const cur = this.currentQuats[name] ?? (this.currentQuats[name] = tmp.clone());
       const dot = Math.abs(cur.dot(tmp));
@@ -346,6 +517,7 @@ export class SignAvatar {
       this.scene.remove(this.vrm.scene);
       this.vrm = null;
     }
+    this.lines?.dispose();
     this.renderer.dispose();
   }
 }

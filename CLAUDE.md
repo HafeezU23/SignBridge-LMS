@@ -146,6 +146,9 @@ edupercept/
 - `modules/certificates` (phase 7): `certificates` (SHARED); `GET /api/certificates/student` (auto-issues `EP-XXXX-XXXX` on full published completion) + public unauthenticated `GET /api/certificates/verify/:code` JSON and `GET /verify` / `GET /verify/:code` HTML.
 - `modules/assistant` (phase 8): `material_chunks` (SHARED); `/api/assistant` (`POST /ask`, `POST /transcribe`, `POST /speak` → 204 fallback; students & teachers). Rules-first + Gemini/Groq tool-calling agent (`GROQ_CHAT_MODEL`, `GEMINI_EMBED_MODEL` vector search + regex fallback; inline indexing hooks from `courses` & `lessons`, plus `assistant.index_material`/`assistant.index_captions` job handlers). Swagger OpenAPI 3.0.3 (`shared/openapi`, unwraps Zod 4 `.catch()`) covers all `/api/*` + `/health` (`jest/contract/openapi.test.ts`).
 - `modules/signs` (phase 6 + PSL teacher sign capture): `signs` (`teacher:<teacherId>` -> `contributed` -> active `psl-model-v1` pack -> `letter a..z` fingerspell), `sign_packs`, `sign_timelines`, and `sign_contributions` (`holistic-147-v1` raw movement clips converted locally via `@mediapipe/tasks-vision` WASM; zero camera video saved or transmitted). `/api/signs/teacher/{lessons/:id, lessons/:id/complete-editing, recordings, needed}` + `/api/signs/admin/{packs/*, recordings, recordings/export (.signpack.gz for GestureTrainer import_lms.py), recordings/:id/review}`.
+  - Sign speed: `utils/pacing.ts` (`paceSlots`): a sign fills the time until the next word (max 1.35x its recorded length), runs up to
+    0.8 s (at most 2 s) behind the voice instead of rushing, shares speed-ups evenly, drops helper words first. Stored timelines change only on a rebuild
+    (switch the pack on again in `/signs`). `signs.fps` of a teacher recording = its real length after resampling (`resampledFps`).
 - `src/shared/db/paging.ts`: `aggregatePage` (one `$facet`, 10 a page), `searchStage` (every word, escaped), `csvCell`.
 - `modules/identity`: collections `users` + `otps` (SHARED with HunarHubApp, same fields/hash formats),
   `identity_sessions`, `identity_devices` (one per user), `identity_sign_in_tickets`, `identity_dpop_jtis`.
@@ -224,6 +227,9 @@ edupercept/
 - Shared in both: `components/Video/LessonPlayer.tsx` (hls.js on `epmedia://`, own full screen so the watermark stays, pause +
   blur on leaving the window, no download/PiP) + `WatermarkTicker.tsx` (server text, moving strip + faint mark, tamper check
   pauses); CSP allows `epmedia:` in media/connect. `components/common/kit.tsx`, `types/courses.ts`, `lib/courses.ts` (labels, sizes), `lib/useApi.ts`.
+- Signer (same files in both, keep them identical): `lib/signAvatar.ts` (landmarks → bones; keeps hands in front of the body, stops hands passing
+  through each other, smoothed over frames) + `lib/signClarity.ts` (line around every finger, a tone per hand, dark top). `SignFigure.tsx` follows the video's real
+  speed (0.5x-2x) and glides between signs.
 - Teacher: `services/teachingService.ts`; pages `/courses` (cards + new), `/courses/[id]` (About / Files / Students tabs,
   `CourseFiles.tsx` upload with progress + stop, replace, link, note, edit, delete; `CourseLessons.tsx` Lessons tab: add many videos, progress rows,
   resume/stop/try again, watch, publish/hide, edit, reorder, replace, delete + bring back, link to `/lessons/[id]`; `services/lessonsService.ts`;
